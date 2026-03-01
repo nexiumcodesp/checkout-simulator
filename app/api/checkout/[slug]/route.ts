@@ -66,7 +66,8 @@ export async function POST(
       capture_method: payment_method || "pix",
       redirect_url: checkout.redirect_url,
     });
-  } catch {
+  } catch (error) {
+    console.error("Error processing payment:", error);
     return NextResponse.json(
       { success: false, error: "Erro interno do servidor" },
       { status: 500 }

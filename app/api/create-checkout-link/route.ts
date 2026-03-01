@@ -38,7 +38,8 @@ export async function POST(request: NextRequest) {
       slug,
       order_nsu: orderNsu,
     });
-  } catch {
+  } catch (error) {
+    console.error("Error creating checkout:", error);
     return NextResponse.json(
       { success: false, error: "Erro interno do servidor" },
       { status: 500 }

@@ -29,7 +29,8 @@ export async function POST(request: NextRequest) {
       installments: transaction.installments,
       capture_method: transaction.capture_method,
     });
-  } catch {
+  } catch (error) {
+    console.error("Error checking payment:", error);
     return NextResponse.json(
       { success: false, error: "Erro interno do servidor" },
       { status: 500 }
