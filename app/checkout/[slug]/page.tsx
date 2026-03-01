@@ -21,7 +21,7 @@ interface CheckoutData {
   slug: string;
 }
 
-type PaymentStep = "select" | "credit_card_form" | "pix_qrcode" | "processing" | "success";
+type PaymentStep = "select" | "credit_card_form" | "pix_qrcode" | "processing" | "success" | "error";
 
 export default function CheckoutPage() {
   const params = useParams();
@@ -32,6 +32,7 @@ export default function CheckoutPage() {
   const [paymentMethod, setPaymentMethod] = useState<"pix" | "credit_card">("pix");
   const [step, setStep] = useState<PaymentStep>("select");
   const [pixCountdown, setPixCountdown] = useState(5);
+  const [errorMessage, setErrorMessage] = useState("");
   const paymentDataRef = useRef<Record<string, string> | null>(null);
 
   const [cardNumber, setCardNumber] = useState("");
@@ -108,12 +109,20 @@ export default function CheckoutPage() {
     if (!checkout) return;
     setStep("processing");
 
-    const data = await processPayment("credit_card");
+    try {
+      const data = await processPayment("credit_card");
 
-    if (data.success) {
-      paymentDataRef.current = data;
-      setStep("success");
-      setTimeout(() => redirectToSuccess(data), 2000);
+      if (data.success) {
+        paymentDataRef.current = data;
+        setStep("success");
+        setTimeout(() => redirectToSuccess(data), 2000);
+      } else {
+        setErrorMessage(data.error || "Falha ao processar o pagamento.");
+        setStep("error");
+      }
+    } catch {
+      setErrorMessage("Erro de conexão. Tente novamente.");
+      setStep("error");
     }
   };
 
@@ -129,11 +138,19 @@ export default function CheckoutPage() {
           clearInterval(timer);
           if (!cancelled) {
             (async () => {
-              const data = await processPayment("pix");
-              if (data.success) {
-                paymentDataRef.current = data;
-                setStep("success");
-                setTimeout(() => redirectToSuccess(data), 2000);
+              try {
+                const data = await processPayment("pix");
+                if (data.success) {
+                  paymentDataRef.current = data;
+                  setStep("success");
+                  setTimeout(() => redirectToSuccess(data), 2000);
+                } else {
+                  setErrorMessage(data.error || "Falha ao processar o pagamento PIX.");
+                  setStep("error");
+                }
+              } catch {
+                setErrorMessage("Erro de conexão. Tente novamente.");
+                setStep("error");
               }
             })();
           }
@@ -210,6 +227,28 @@ export default function CheckoutPage() {
           <div className="w-16 h-16 border-4 border-green-500 border-t-transparent rounded-full animate-spin mx-auto mb-6" />
           <h2 className="text-xl font-bold text-gray-800 mb-2">Processando pagamento...</h2>
           <p className="text-gray-500">Aguarde enquanto confirmamos sua transação.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "error") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+          <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-5">
+            <svg className="w-10 h-10 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </div>
+          <h2 className="text-2xl font-bold text-gray-800 mb-3">Falha no pagamento</h2>
+          <p className="text-gray-500 mb-6">{errorMessage}</p>
+          <button
+            onClick={() => { setStep("select"); setErrorMessage(""); }}
+            className="bg-gradient-to-r from-green-600 to-emerald-600 text-white px-6 py-3 rounded-xl font-semibold hover:from-green-700 hover:to-emerald-700 transition-all"
+          >
+            Tentar novamente
+          </button>
         </div>
       </div>
     );

@@ -73,6 +73,7 @@ export async function POST(
             receipt_url: receiptUrl,
             items: checkout.items,
           }),
+          signal: AbortSignal.timeout(5000),
         });
       } catch (webhookError) {
         console.error("Webhook call failed:", webhookError);
