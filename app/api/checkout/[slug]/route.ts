@@ -57,6 +57,29 @@ export async function POST(
       paid_at: new Date().toISOString(),
     });
 
+    if (checkout.webhook_url) {
+      try {
+        await fetch(checkout.webhook_url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            invoice_slug: checkout.slug,
+            amount: total,
+            paid_amount: total,
+            installments: 1,
+            capture_method: payment_method || "pix",
+            transaction_nsu: transactionNsu,
+            order_nsu: checkout.order_nsu,
+            receipt_url: receiptUrl,
+            items: checkout.items,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+      } catch (webhookError) {
+        console.error("Webhook call failed:", webhookError);
+      }
+    }
+
     return NextResponse.json({
       success: true,
       transaction_nsu: transactionNsu,

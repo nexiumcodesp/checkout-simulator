@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams } from "next/navigation";
 
 interface CheckoutData {
@@ -12,6 +12,7 @@ interface CheckoutData {
     description: string;
   }>;
   redirect_url?: string;
+  webhook_url?: string;
   customer?: {
     name?: string;
     email?: string;
@@ -20,6 +21,8 @@ interface CheckoutData {
   slug: string;
 }
 
+type PaymentStep = "select" | "credit_card_form" | "pix_qrcode" | "processing" | "success" | "error";
+
 export default function CheckoutPage() {
   const params = useParams();
   const slug = params.slug as string;
@@ -27,8 +30,15 @@ export default function CheckoutPage() {
   const [checkout, setCheckout] = useState<CheckoutData | null>(null);
   const [loading, setLoading] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState<"pix" | "credit_card">("pix");
-  const [processing, setProcessing] = useState(false);
-  const [success, setSuccess] = useState(false);
+  const [step, setStep] = useState<PaymentStep>("select");
+  const [pixCountdown, setPixCountdown] = useState(5);
+  const [errorMessage, setErrorMessage] = useState("");
+  const paymentDataRef = useRef<Record<string, string> | null>(null);
+
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
+  const [cardName, setCardName] = useState("");
 
   const loadCheckout = useCallback(async () => {
     try {
@@ -51,43 +61,120 @@ export default function CheckoutPage() {
     return checkout.items.reduce((sum, item) => sum + item.price * item.quantity, 0);
   };
 
-  const handlePayment = async () => {
-    if (!checkout) return;
-    setProcessing(true);
+  const formatCurrency = (cents: number) => {
+    return (cents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
 
+  const formatCardNumber = (value: string) => {
+    const digits = value.replace(/\D/g, "").slice(0, 16);
+    return digits.replace(/(\d{4})(?=\d)/g, "$1 ");
+  };
+
+  const formatExpiry = (value: string) => {
+    const digits = value.replace(/\D/g, "").slice(0, 4);
+    if (digits.length >= 3) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+    return digits;
+  };
+
+  const redirectToSuccess = (data: Record<string, string>) => {
+    if (checkout?.redirect_url && data) {
+      const redirectUrl = new URL(checkout.redirect_url);
+      redirectUrl.searchParams.set("receipt_url", data.receipt_url);
+      redirectUrl.searchParams.set("order_nsu", data.order_nsu);
+      redirectUrl.searchParams.set("slug", data.slug);
+      redirectUrl.searchParams.set("capture_method", data.capture_method);
+      redirectUrl.searchParams.set("transaction_nsu", data.transaction_nsu);
+      window.location.href = redirectUrl.toString();
+    }
+  };
+
+  const processPayment = async (method: "pix" | "credit_card") => {
     const res = await fetch(`/api/checkout/${slug}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payment_method: paymentMethod }),
+      body: JSON.stringify({ payment_method: method }),
     });
-
-    const data = await res.json();
-
-    setTimeout(() => {
-      setProcessing(false);
-      setSuccess(true);
-
-      if (checkout.redirect_url && data.success) {
-        const redirectUrl = new URL(checkout.redirect_url);
-        redirectUrl.searchParams.set("receipt_url", data.receipt_url);
-        redirectUrl.searchParams.set("order_nsu", data.order_nsu);
-        redirectUrl.searchParams.set("slug", data.slug);
-        redirectUrl.searchParams.set("capture_method", data.capture_method);
-        redirectUrl.searchParams.set("transaction_nsu", data.transaction_nsu);
-
-        setTimeout(() => {
-          window.location.href = redirectUrl.toString();
-        }, 2000);
-      }
-    }, 1500);
+    return await res.json();
   };
+
+  const handlePixPayment = async () => {
+    setStep("pix_qrcode");
+  };
+
+  const handleCreditCardPayment = () => {
+    setStep("credit_card_form");
+  };
+
+  const handleCreditCardSubmit = async () => {
+    if (!checkout) return;
+    setStep("processing");
+
+    try {
+      const data = await processPayment("credit_card");
+
+      if (data.success) {
+        paymentDataRef.current = data;
+        setStep("success");
+        setTimeout(() => redirectToSuccess(data), 2000);
+      } else {
+        setErrorMessage(data.error || "Falha ao processar o pagamento.");
+        setStep("error");
+      }
+    } catch {
+      setErrorMessage("Erro de conexão. Tente novamente.");
+      setStep("error");
+    }
+  };
+
+  useEffect(() => {
+    if (step !== "pix_qrcode") return;
+
+    let cancelled = false;
+    setPixCountdown(5);
+
+    const timer = setInterval(() => {
+      setPixCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          if (!cancelled) {
+            (async () => {
+              try {
+                const data = await processPayment("pix");
+                if (data.success) {
+                  paymentDataRef.current = data;
+                  setStep("success");
+                  setTimeout(() => redirectToSuccess(data), 2000);
+                } else {
+                  setErrorMessage(data.error || "Falha ao processar o pagamento PIX.");
+                  setStep("error");
+                }
+              } catch {
+                setErrorMessage("Erro de conexão. Tente novamente.");
+                setStep("error");
+              }
+            })();
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
+  const isCardFormValid = cardNumber.replace(/\s/g, "").length >= 13 && cardExpiry.length >= 4 && cardCvv.length >= 3 && cardName.length >= 3;
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin" />
-          <p className="text-gray-600">Carregando checkout...</p>
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <div className="w-10 h-10 border-4 border-green-500 border-t-transparent rounded-full animate-spin" />
+          <p className="text-gray-500 font-medium">Carregando checkout...</p>
         </div>
       </div>
     );
@@ -95,32 +182,297 @@ export default function CheckoutPage() {
 
   if (!checkout) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="bg-white p-8 rounded-lg shadow-md text-center max-w-md">
-          <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-red-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+          <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-5">
+            <svg className="w-10 h-10 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
             </svg>
           </div>
-          <h2 className="text-xl font-bold text-gray-800 mb-2">Checkout não encontrado</h2>
+          <h2 className="text-2xl font-bold text-gray-800 mb-3">Checkout não encontrado</h2>
           <p className="text-gray-500">O link de pagamento é inválido ou expirou.</p>
         </div>
       </div>
     );
   }
 
-  if (success) {
+  if (step === "success") {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="bg-white p-8 rounded-lg shadow-md text-center max-w-md">
-          <div className="w-16 h-16 bg-green-100 rounded-full flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-green-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+          <div className="w-20 h-20 bg-green-50 rounded-full flex items-center justify-center mx-auto mb-5">
+            <svg className="w-10 h-10 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
           <h2 className="text-2xl font-bold text-gray-800 mb-2">Pagamento Confirmado!</h2>
-          <p className="text-gray-600">
-            {checkout.redirect_url ? "Redirecionando..." : "Pagamento realizado com sucesso."}
+          <p className="text-gray-500 mb-4">
+            Seu pagamento de <span className="font-semibold text-green-600">R$ {formatCurrency(calculateTotal())}</span> foi aprovado.
+          </p>
+          {checkout.redirect_url && (
+            <div className="flex items-center justify-center gap-2 text-sm text-gray-400">
+              <div className="w-4 h-4 border-2 border-green-500 border-t-transparent rounded-full animate-spin" />
+              Redirecionando...
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "processing") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+          <div className="w-16 h-16 border-4 border-green-500 border-t-transparent rounded-full animate-spin mx-auto mb-6" />
+          <h2 className="text-xl font-bold text-gray-800 mb-2">Processando pagamento...</h2>
+          <p className="text-gray-500">Aguarde enquanto confirmamos sua transação.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "error") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+          <div className="w-20 h-20 bg-red-50 rounded-full flex items-center justify-center mx-auto mb-5">
+            <svg className="w-10 h-10 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </div>
+          <h2 className="text-2xl font-bold text-gray-800 mb-3">Falha no pagamento</h2>
+          <p className="text-gray-500 mb-6">{errorMessage}</p>
+          <button
+            onClick={() => { setStep("select"); setErrorMessage(""); }}
+            className="bg-gradient-to-r from-green-600 to-emerald-600 text-white px-6 py-3 rounded-xl font-semibold hover:from-green-700 hover:to-emerald-700 transition-all"
+          >
+            Tentar novamente
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "pix_qrcode") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 py-8">
+        <div className="max-w-md mx-auto px-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
+            {/* Header */}
+            <div className="bg-gradient-to-r from-green-600 to-emerald-600 px-6 py-5">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
+                  <span className="text-white font-bold text-xl">∞</span>
+                </div>
+                <div>
+                  <h1 className="text-white font-bold text-lg">Pagamento via PIX</h1>
+                  <p className="text-green-100 text-sm">@{checkout.handle}</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6">
+              <div className="text-center mb-6">
+                <p className="text-sm text-gray-500 mb-1">Valor do pagamento</p>
+                <p className="text-3xl font-bold text-gray-800">R$ {formatCurrency(calculateTotal())}</p>
+              </div>
+
+              {/* QR Code */}
+              <div className="bg-gray-50 rounded-xl p-6 mb-6 flex flex-col items-center">
+                <div className="bg-white p-4 rounded-xl shadow-sm mb-4">
+                  <svg viewBox="0 0 200 200" className="w-48 h-48">
+                    {/* Simulated QR code pattern */}
+                    <rect width="200" height="200" fill="white" />
+                    {/* Position detection patterns */}
+                    <rect x="10" y="10" width="50" height="50" fill="black" />
+                    <rect x="15" y="15" width="40" height="40" fill="white" />
+                    <rect x="20" y="20" width="30" height="30" fill="black" />
+                    <rect x="140" y="10" width="50" height="50" fill="black" />
+                    <rect x="145" y="15" width="40" height="40" fill="white" />
+                    <rect x="150" y="20" width="30" height="30" fill="black" />
+                    <rect x="10" y="140" width="50" height="50" fill="black" />
+                    <rect x="15" y="145" width="40" height="40" fill="white" />
+                    <rect x="20" y="150" width="30" height="30" fill="black" />
+                    {/* Data modules */}
+                    {[70,80,90,100,110,120].map(x =>
+                      [10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180].map(y => (
+                        (x + y) % 30 < 15 ? <rect key={`${x}-${y}`} x={x} y={y} width="8" height="8" fill="black" /> : null
+                      ))
+                    )}
+                    {[10,20,30,40,50,60,130,140,150,160,170,180].map(x =>
+                      [70,80,90,100,110,120].map(y => (
+                        (x * y) % 20 < 10 ? <rect key={`b${x}-${y}`} x={x} y={y} width="8" height="8" fill="black" /> : null
+                      ))
+                    )}
+                    {[140,150,160,170,180].map(x =>
+                      [140,150,160,170,180].map(y => (
+                        (x + y) % 25 < 12 ? <rect key={`c${x}-${y}`} x={x} y={y} width="8" height="8" fill="black" /> : null
+                      ))
+                    )}
+                  </svg>
+                </div>
+                <p className="text-xs text-gray-400 text-center">Escaneie o QR Code com o app do seu banco</p>
+              </div>
+
+              {/* Copy Pix code */}
+              <div className="mb-6">
+                <p className="text-xs text-gray-500 mb-2 font-medium">Código PIX Copia e Cola</p>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value="00020126580014br.gov.bcb.pix0136simulador-infinitepay-checkout520400005303986540"
+                    className="flex-1 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2.5 text-xs text-gray-600 font-mono truncate"
+                  />
+                  <button
+                    onClick={() => navigator.clipboard?.writeText("00020126580014br.gov.bcb.pix0136simulador-infinitepay-checkout520400005303986540")}
+                    className="bg-green-600 text-white px-4 py-2.5 rounded-lg text-xs font-semibold hover:bg-green-700 transition-colors whitespace-nowrap"
+                  >
+                    Copiar
+                  </button>
+                </div>
+              </div>
+
+              {/* Countdown */}
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 text-center">
+                <div className="flex items-center justify-center gap-2 mb-1">
+                  <div className="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                  <p className="text-sm font-semibold text-amber-700">Aguardando pagamento...</p>
+                </div>
+                <p className="text-xs text-amber-600">
+                  Confirmação automática em <span className="font-bold">{pixCountdown}s</span>
+                </p>
+              </div>
+
+              <button
+                onClick={() => { setStep("select"); setPixCountdown(5); }}
+                className="w-full mt-4 text-sm text-gray-500 hover:text-gray-700 transition-colors py-2"
+              >
+                ← Voltar
+              </button>
+            </div>
+          </div>
+
+          <p className="text-center text-xs text-gray-400 mt-4">
+            Ambiente de simulação • InfinitePay Checkout
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (step === "credit_card_form") {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 py-8">
+        <div className="max-w-md mx-auto px-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
+            {/* Header */}
+            <div className="bg-gradient-to-r from-indigo-600 to-purple-600 px-6 py-5">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
+                  <span className="text-white font-bold text-xl">∞</span>
+                </div>
+                <div>
+                  <h1 className="text-white font-bold text-lg">Cartão de Crédito</h1>
+                  <p className="text-indigo-100 text-sm">@{checkout.handle}</p>
+                </div>
+                <p className="ml-auto text-white font-bold text-lg">R$ {formatCurrency(calculateTotal())}</p>
+              </div>
+            </div>
+
+            <div className="p-6">
+              {/* Card Preview */}
+              <div className="bg-gradient-to-br from-gray-800 to-gray-900 rounded-2xl p-6 mb-6 text-white shadow-lg">
+                <div className="flex justify-between items-start mb-8">
+                  <div className="w-10 h-7 bg-gradient-to-br from-yellow-300 to-yellow-500 rounded-md" />
+                  <svg className="w-8 h-8 text-white/60" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M17.5 12c0 1.38-.56 2.63-1.46 3.54-.91.9-2.16 1.46-3.54 1.46s-2.63-.56-3.54-1.46A4.99 4.99 0 017.5 12c0-1.38.56-2.63 1.46-3.54C9.87 7.56 11.12 7 12.5 7s2.63.56 3.54 1.46c.9.91 1.46 2.16 1.46 3.54z" />
+                  </svg>
+                </div>
+                <p className="font-mono text-lg tracking-widest mb-4">
+                  {cardNumber || "•••• •••• •••• ••••"}
+                </p>
+                <div className="flex justify-between">
+                  <div>
+                    <p className="text-[10px] text-gray-400 uppercase">Nome do titular</p>
+                    <p className="text-sm font-medium">{cardName || "SEU NOME AQUI"}</p>
+                  </div>
+                  <div>
+                    <p className="text-[10px] text-gray-400 uppercase">Validade</p>
+                    <p className="text-sm font-medium">{cardExpiry || "MM/AA"}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Form */}
+              <div className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Número do Cartão</label>
+                  <input
+                    type="text"
+                    placeholder="0000 0000 0000 0000"
+                    value={cardNumber}
+                    onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+                    maxLength={19}
+                    className="w-full border border-gray-300 rounded-xl px-4 py-3 text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1.5">Nome do Titular</label>
+                  <input
+                    type="text"
+                    placeholder="Como está no cartão"
+                    value={cardName}
+                    onChange={(e) => setCardName(e.target.value.toUpperCase())}
+                    className="w-full border border-gray-300 rounded-xl px-4 py-3 text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">Validade</label>
+                    <input
+                      type="text"
+                      placeholder="MM/AA"
+                      value={cardExpiry}
+                      onChange={(e) => setCardExpiry(formatExpiry(e.target.value))}
+                      maxLength={5}
+                      className="w-full border border-gray-300 rounded-xl px-4 py-3 text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1.5">CVV</label>
+                    <input
+                      type="text"
+                      placeholder="000"
+                      value={cardCvv}
+                      onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                      maxLength={4}
+                      className="w-full border border-gray-300 rounded-xl px-4 py-3 text-gray-800 placeholder-gray-400 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none transition-all"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <button
+                onClick={handleCreditCardSubmit}
+                disabled={!isCardFormValid}
+                className="w-full mt-6 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-4 rounded-xl font-semibold hover:from-indigo-700 hover:to-purple-700 transition-all disabled:from-gray-300 disabled:to-gray-400 disabled:cursor-not-allowed shadow-lg shadow-indigo-600/25"
+              >
+                Pagar R$ {formatCurrency(calculateTotal())}
+              </button>
+
+              <button
+                onClick={() => setStep("select")}
+                className="w-full mt-3 text-sm text-gray-500 hover:text-gray-700 transition-colors py-2"
+              >
+                ← Voltar
+              </button>
+            </div>
+          </div>
+
+          <p className="text-center text-xs text-gray-400 mt-4">
+            Ambiente de simulação • InfinitePay Checkout
           </p>
         </div>
       </div>
@@ -128,106 +480,136 @@ export default function CheckoutPage() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 py-8">
-      <div className="max-w-2xl mx-auto px-4">
-        <div className="bg-white rounded-2xl shadow-lg p-6 mb-6">
-          <div className="flex items-center gap-3 mb-6 pb-4 border-b">
-            <div className="w-10 h-10 bg-gradient-to-br from-blue-600 to-indigo-600 rounded-lg flex items-center justify-center">
-              <span className="text-white font-bold text-lg">∞</span>
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-gray-800">Checkout</h1>
-              <p className="text-sm text-gray-500">@{checkout.handle}</p>
+    <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 py-8">
+      <div className="max-w-md mx-auto px-4">
+        <div className="bg-white rounded-2xl shadow-xl border border-gray-100 overflow-hidden">
+          {/* Header */}
+          <div className="bg-gradient-to-r from-green-600 to-emerald-600 px-6 py-5">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 bg-white/20 rounded-xl flex items-center justify-center backdrop-blur-sm">
+                <span className="text-white font-bold text-xl">∞</span>
+              </div>
+              <div>
+                <h1 className="text-white font-bold text-lg">Checkout InfinitePay</h1>
+                <p className="text-green-100 text-sm">@{checkout.handle}</p>
+              </div>
             </div>
           </div>
 
-          {checkout.customer && (
-            <div className="mb-4 pb-4 border-b">
-              <h3 className="font-semibold text-gray-700 mb-2">Dados do Cliente</h3>
-              {checkout.customer.name && <p className="text-sm text-gray-600">{checkout.customer.name}</p>}
-              {checkout.customer.email && <p className="text-sm text-gray-600">{checkout.customer.email}</p>}
-            </div>
-          )}
+          <div className="p-6">
+            {/* Customer info */}
+            {checkout.customer && (
+              <div className="mb-5 pb-4 border-b border-gray-100">
+                <p className="text-xs text-gray-400 uppercase font-semibold tracking-wider mb-2">Cliente</p>
+                {checkout.customer.name && (
+                  <p className="text-sm text-gray-700 font-medium">{checkout.customer.name}</p>
+                )}
+                {checkout.customer.email && (
+                  <p className="text-sm text-gray-500">{checkout.customer.email}</p>
+                )}
+                {checkout.customer.phone_number && (
+                  <p className="text-sm text-gray-500">{checkout.customer.phone_number}</p>
+                )}
+              </div>
+            )}
 
-          <div className="mb-6">
-            <h3 className="font-semibold text-gray-700 mb-3">Itens do Pedido</h3>
-            {checkout.items.map((item, index) => (
-              <div key={index} className="flex justify-between items-center py-3 border-b last:border-0">
-                <div>
-                  <p className="text-gray-800 font-medium">{item.description}</p>
-                  <p className="text-sm text-gray-500">Qtd: {item.quantity}</p>
-                </div>
-                <p className="font-semibold text-gray-800">
-                  R$ {((item.price * item.quantity) / 100).toFixed(2)}
+            {/* Order items */}
+            <div className="mb-5">
+              <p className="text-xs text-gray-400 uppercase font-semibold tracking-wider mb-3">Resumo do pedido</p>
+              <div className="space-y-0">
+                {checkout.items.map((item, index) => (
+                  <div key={index} className="flex justify-between items-center py-3 border-b border-gray-50 last:border-0">
+                    <div className="flex items-center gap-3">
+                      <div className="w-8 h-8 bg-gray-100 rounded-lg flex items-center justify-center text-xs font-bold text-gray-500">
+                        {item.quantity}x
+                      </div>
+                      <p className="text-sm text-gray-700 font-medium">{item.description}</p>
+                    </div>
+                    <p className="text-sm font-semibold text-gray-800">
+                      R$ {formatCurrency(item.price * item.quantity)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-between items-center py-4 mt-3 bg-green-50 rounded-xl px-4">
+                <p className="text-base font-bold text-gray-800">Total</p>
+                <p className="text-xl font-bold text-green-600">
+                  R$ {formatCurrency(calculateTotal())}
                 </p>
               </div>
-            ))}
-            <div className="flex justify-between items-center py-4 mt-2 bg-gray-50 rounded-lg px-4 -mx-1">
-              <p className="text-lg font-bold text-gray-800">Total</p>
-              <p className="text-lg font-bold text-blue-600">
-                R$ {(calculateTotal() / 100).toFixed(2)}
-              </p>
+            </div>
+
+            {/* Payment methods */}
+            <div className="mb-6">
+              <p className="text-xs text-gray-400 uppercase font-semibold tracking-wider mb-3">Forma de pagamento</p>
+              <div className="space-y-3">
+                <button
+                  onClick={() => setPaymentMethod("pix")}
+                  className={`w-full p-4 border-2 rounded-xl flex items-center gap-3 transition-all ${
+                    paymentMethod === "pix"
+                      ? "border-green-500 bg-green-50"
+                      : "border-gray-200 hover:border-gray-300"
+                  }`}
+                >
+                  <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                    paymentMethod === "pix" ? "border-green-500" : "border-gray-300"
+                  }`}>
+                    {paymentMethod === "pix" && <div className="w-2.5 h-2.5 bg-green-500 rounded-full" />}
+                  </div>
+                  <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none">
+                    <path d="M13.1 18.6l4.3-4.3c.8-.8.8-2 0-2.8l-4.3-4.3c-.4-.4-.9-.5-1.4-.5h-.1c-.5 0-1 .2-1.4.5L6 11.5c-.8.8-.8 2 0 2.8l4.3 4.3c.4.4.9.6 1.4.6.5 0 1-.2 1.4-.6z" stroke="#32BCAD" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+                  </svg>
+                  <div className="text-left">
+                    <span className="font-semibold text-gray-800 block text-sm">PIX</span>
+                    <span className="text-xs text-gray-500">Pagamento instantâneo</span>
+                  </div>
+                  <span className="text-xs font-semibold text-green-600 ml-auto bg-green-100 px-2 py-1 rounded-full">Instantâneo</span>
+                </button>
+
+                <button
+                  onClick={() => setPaymentMethod("credit_card")}
+                  className={`w-full p-4 border-2 rounded-xl flex items-center gap-3 transition-all ${
+                    paymentMethod === "credit_card"
+                      ? "border-green-500 bg-green-50"
+                      : "border-gray-200 hover:border-gray-300"
+                  }`}
+                >
+                  <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
+                    paymentMethod === "credit_card" ? "border-green-500" : "border-gray-300"
+                  }`}>
+                    {paymentMethod === "credit_card" && <div className="w-2.5 h-2.5 bg-green-500 rounded-full" />}
+                  </div>
+                  <svg className="w-6 h-6 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
+                  </svg>
+                  <div className="text-left">
+                    <span className="font-semibold text-gray-800 block text-sm">Cartão de Crédito</span>
+                    <span className="text-xs text-gray-500">Visa, Mastercard, Elo</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {/* Continue button */}
+            <button
+              onClick={paymentMethod === "pix" ? handlePixPayment : handleCreditCardPayment}
+              className="w-full bg-gradient-to-r from-green-600 to-emerald-600 text-white py-4 rounded-xl font-semibold hover:from-green-700 hover:to-emerald-700 transition-all shadow-lg shadow-green-600/25 text-base"
+            >
+              Continuar com {paymentMethod === "pix" ? "PIX" : "Cartão de Crédito"}
+            </button>
+
+            {/* Security badge */}
+            <div className="flex items-center justify-center gap-2 mt-5 text-gray-400">
+              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
+              </svg>
+              <span className="text-xs">Pagamento seguro e criptografado</span>
             </div>
           </div>
-
-          <div className="mb-6">
-            <h3 className="font-semibold text-gray-700 mb-3">Forma de Pagamento</h3>
-            <div className="space-y-3">
-              <button
-                onClick={() => setPaymentMethod("pix")}
-                className={`w-full p-4 border-2 rounded-xl flex items-center gap-3 transition-all ${
-                  paymentMethod === "pix"
-                    ? "border-blue-500 bg-blue-50 shadow-sm"
-                    : "border-gray-200 hover:border-gray-300"
-                }`}
-              >
-                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                  paymentMethod === "pix" ? "border-blue-500" : "border-gray-300"
-                }`}>
-                  {paymentMethod === "pix" && <div className="w-2.5 h-2.5 bg-blue-500 rounded-full" />}
-                </div>
-                <span className="font-semibold">PIX</span>
-                <span className="text-xs text-green-600 ml-auto">Instantâneo</span>
-              </button>
-              <button
-                onClick={() => setPaymentMethod("credit_card")}
-                className={`w-full p-4 border-2 rounded-xl flex items-center gap-3 transition-all ${
-                  paymentMethod === "credit_card"
-                    ? "border-blue-500 bg-blue-50 shadow-sm"
-                    : "border-gray-200 hover:border-gray-300"
-                }`}
-              >
-                <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${
-                  paymentMethod === "credit_card" ? "border-blue-500" : "border-gray-300"
-                }`}>
-                  {paymentMethod === "credit_card" && <div className="w-2.5 h-2.5 bg-blue-500 rounded-full" />}
-                </div>
-                <svg className="w-5 h-5 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z" />
-                </svg>
-                <span className="font-semibold">Cartão de Crédito</span>
-              </button>
-            </div>
-          </div>
-
-          <button
-            onClick={handlePayment}
-            disabled={processing}
-            className="w-full bg-gradient-to-r from-blue-600 to-indigo-600 text-white py-4 rounded-xl font-semibold hover:from-blue-700 hover:to-indigo-700 transition-all disabled:from-gray-400 disabled:to-gray-400 shadow-lg shadow-blue-600/25"
-          >
-            {processing ? (
-              <span className="flex items-center justify-center gap-2">
-                <div className="w-5 h-5 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                Processando...
-              </span>
-            ) : (
-              `Pagar R$ ${(calculateTotal() / 100).toFixed(2)}`
-            )}
-          </button>
         </div>
 
-        <p className="text-center text-xs text-gray-400">
-          Simulação de pagamento • InfinityPay Checkout
+        <p className="text-center text-xs text-gray-400 mt-4">
+          Ambiente de simulação • InfinitePay Checkout
         </p>
       </div>
     </div>
