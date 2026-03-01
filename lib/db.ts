@@ -43,8 +43,20 @@ export interface Transaction {
   paid_at?: string;
 }
 
-const checkouts: Map<string, Checkout> = new Map();
-const transactions: Map<string, Transaction> = new Map();
+const globalForDb = globalThis as unknown as {
+  checkouts: Map<string, Checkout>;
+  transactions: Map<string, Transaction>;
+};
+
+if (!globalForDb.checkouts) {
+  globalForDb.checkouts = new Map();
+}
+if (!globalForDb.transactions) {
+  globalForDb.transactions = new Map();
+}
+
+const checkouts = globalForDb.checkouts;
+const transactions = globalForDb.transactions;
 
 export function createCheckout(data: Omit<Checkout, "id" | "created_at">): Checkout {
   const checkout: Checkout = {
