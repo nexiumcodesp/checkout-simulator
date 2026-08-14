@@ -59,24 +59,44 @@ export async function POST(
 
     if (checkout.webhook_url) {
       try {
-        await fetch(checkout.webhook_url, {
+        console.log("=== WEBHOOK CALLBACK ===");
+        console.log("Webhook URL:", checkout.webhook_url);
+        console.log("Timestamp:", new Date().toISOString());
+        
+        const webhookPayload = {
+          invoice_slug: checkout.slug,
+          amount: total,
+          paid_amount: total,
+          installments: 1,
+          capture_method: payment_method || "pix",
+          transaction_nsu: transactionNsu,
+          order_nsu: checkout.order_nsu,
+          receipt_url: receiptUrl,
+          items: checkout.items,
+        };
+        
+        console.log("Webhook Payload:", JSON.stringify(webhookPayload, null, 2));
+        
+        var response = await fetch(checkout.webhook_url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            invoice_slug: checkout.slug,
-            amount: total,
-            paid_amount: total,
-            installments: 1,
-            capture_method: payment_method || "pix",
-            transaction_nsu: transactionNsu,
-            order_nsu: checkout.order_nsu,
-            receipt_url: receiptUrl,
-            items: checkout.items,
-          }),
+          body: JSON.stringify(webhookPayload),
           signal: AbortSignal.timeout(5000),
         });
+
+        console.log("Webhook Response Status:", response.status);
+        console.log("Webhook Response OK:", response.ok);
+        
+        const responseText = await response.text();
+        console.log("Webhook Response Body:", responseText);
+        console.log("========================");
       } catch (webhookError) {
-        console.error("Webhook call failed:", webhookError);
+        console.error("=== WEBHOOK ERROR ===");
+        console.error("Webhook URL:", checkout.webhook_url);
+        console.error("Error Type:", webhookError instanceof Error ? webhookError.name : typeof webhookError);
+        console.error("Error Message:", webhookError instanceof Error ? webhookError.message : String(webhookError));
+        console.error("Timestamp:", new Date().toISOString());
+        console.error("====================");
       }
     }
 

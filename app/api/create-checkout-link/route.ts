@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      checkout_url: checkoutUrl,
+      url: checkoutUrl,
       slug,
       order_nsu: orderNsu,
     });
