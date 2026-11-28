@@ -1,6 +1,6 @@
-# InfinityPay Checkout Simulator
+Checkout Simulator
 
-Simulador de checkout da InfinityPay construído com **Next.js**, **TypeScript** e **Tailwind CSS**.
+Simulador de checkout construído parecido com os principais checkout do mercado brasileiro. Feito para você poder simular em ambinete de testes as compras do seu app enquanto você desenvolve.
 
 ## Funcionalidades
 
