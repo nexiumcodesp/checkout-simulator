@@ -23,7 +23,7 @@ spec:
         - name: dockerhub-cred
       containers:
         - name: checkout-simulator
-          image: docker.io/nexiumcode/checkout-simulator:initial
+          image: docker.io/nexiumcode/checkout-simulator:20261128-104758
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
