@@ -19,6 +19,13 @@ spec:
       labels:
         app: checkout-simulator
     spec:
+      # Mesmo ajuste do aquibruce: com ndots:5 o search "localhost" do host faz
+      # hml.aquibruce.com.br resolver para 127.0.0.1 e o webhook falha.
+      dnsConfig:
+        nameservers: [8.8.8.8, 8.8.4.4]
+        options:
+          - name: ndots
+            value: "1"
       imagePullSecrets:
         - name: dockerhub-cred
       containers:
