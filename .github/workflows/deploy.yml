@@ -1,0 +1,36 @@
+name: Deploy no k3s
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["deploy/**", "README.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: [self-hosted]
+    env:
+      IMAGE: docker.io/nexiumcode/checkout-simulator
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build e push da imagem
+        id: img
+        shell: bash
+        run: |
+          TAG=$(date +'%Y%m%d-%H%M%S')
+          docker build -t "$IMAGE:$TAG" .
+          docker push "$IMAGE:$TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: GitOps - atualizar a tag (o ArgoCD aplica)
+        shell: bash
+        run: |
+          sed -i "s|image: docker.io/nexiumcode/checkout-simulator:.*|image: $IMAGE:${{ steps.img.outputs.tag }}|" deploy/k8s/deployment.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "ci(deploy): imagem ${{ steps.img.outputs.tag }} [skip ci]"
+          git push

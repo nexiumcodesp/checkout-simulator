@@ -1,0 +1,45 @@
+# ponytail: 1 réplica porque os checkouts ficam em memória (lib/db.ts);
+# reiniciar o pod apaga os links abertos. Trocar por Redis/Postgres se precisar escalar.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout-simulator
+  labels:
+    app: checkout-simulator
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: checkout-simulator
+  template:
+    metadata:
+      labels:
+        app: checkout-simulator
+    spec:
+      imagePullSecrets:
+        - name: dockerhub-cred
+      containers:
+        - name: checkout-simulator
+          image: docker.io/nexiumcode/checkout-simulator:initial
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+          readinessProbe:
+            httpGet: { path: /, port: 3000 }
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /, port: 3000 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { cpu: 300m, memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            runAsUser: 1000

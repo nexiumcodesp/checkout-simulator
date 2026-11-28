@@ -1,0 +1,19 @@
+# Aplicar uma vez no cluster: kubectl apply -f deploy/argocd-app.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: checkout-simulator
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/nexiumcodesp/checkout-simulator.git
+    targetRevision: main
+    path: deploy/k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: apps
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
