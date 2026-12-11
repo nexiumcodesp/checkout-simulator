@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback } from "react";
 import { useParams } from "next/navigation";
+import type { CallbackDebug } from "@/app/api/checkout/[slug]/route";
 
 interface CheckoutData {
   handle: string;
@@ -23,6 +24,15 @@ interface CheckoutData {
 
 type PaymentStep = "select" | "credit_card_form" | "pix_qrcode" | "processing" | "success" | "error";
 
+interface ConfirmedPayment {
+  receipt_url: string;
+  order_nsu: string;
+  slug: string;
+  capture_method: string;
+  transaction_nsu: string;
+  callback?: CallbackDebug | null;
+}
+
 export default function CheckoutPage() {
   const params = useParams();
   const slug = params.slug as string;
@@ -33,7 +43,8 @@ export default function CheckoutPage() {
   const [step, setStep] = useState<PaymentStep>("select");
   const [pixCountdown, setPixCountdown] = useState(5);
   const [errorMessage, setErrorMessage] = useState("");
-  const paymentDataRef = useRef<Record<string, string> | null>(null);
+  const [payment, setPayment] = useState<ConfirmedPayment | null>(null);
+  const [showCallbackDebug, setShowCallbackDebug] = useState(false);
 
   const [cardNumber, setCardNumber] = useState("");
   const [cardExpiry, setCardExpiry] = useState("");
@@ -76,8 +87,8 @@ export default function CheckoutPage() {
     return digits;
   };
 
-  const redirectToSuccess = (data: Record<string, string>) => {
-    if (checkout?.redirect_url && data) {
+  const redirectToSuccess = (data: ConfirmedPayment) => {
+    if (checkout?.redirect_url) {
       const redirectUrl = new URL(checkout.redirect_url);
       redirectUrl.searchParams.set("receipt_url", data.receipt_url);
       redirectUrl.searchParams.set("order_nsu", data.order_nsu);
@@ -88,34 +99,19 @@ export default function CheckoutPage() {
     }
   };
 
-  const processPayment = async (method: "pix" | "credit_card") => {
-    const res = await fetch(`/api/checkout/${slug}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ payment_method: method }),
-    });
-    return await res.json();
-  };
-
-  const handlePixPayment = async () => {
-    setStep("pix_qrcode");
-  };
-
-  const handleCreditCardPayment = () => {
-    setStep("credit_card_form");
-  };
-
-  const handleCreditCardSubmit = async () => {
-    if (!checkout) return;
+  const processPayment = useCallback(async (method: "pix" | "credit_card") => {
     setStep("processing");
-
     try {
-      const data = await processPayment("credit_card");
+      const res = await fetch(`/api/checkout/${slug}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ payment_method: method, debug_callback: showCallbackDebug }),
+      });
+      const data = await res.json();
 
       if (data.success) {
-        paymentDataRef.current = data;
+        setPayment(data);
         setStep("success");
-        setTimeout(() => redirectToSuccess(data), 2000);
       } else {
         setErrorMessage(data.error || "Falha ao processar o pagamento.");
         setStep("error");
@@ -124,48 +120,50 @@ export default function CheckoutPage() {
       setErrorMessage("Erro de conexão. Tente novamente.");
       setStep("error");
     }
-  };
+  }, [slug, showCallbackDebug]);
 
   useEffect(() => {
     if (step !== "pix_qrcode") return;
 
-    let cancelled = false;
     setPixCountdown(5);
-
-    const timer = setInterval(() => {
-      setPixCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer);
-          if (!cancelled) {
-            (async () => {
-              try {
-                const data = await processPayment("pix");
-                if (data.success) {
-                  paymentDataRef.current = data;
-                  setStep("success");
-                  setTimeout(() => redirectToSuccess(data), 2000);
-                } else {
-                  setErrorMessage(data.error || "Falha ao processar o pagamento PIX.");
-                  setStep("error");
-                }
-              } catch {
-                setErrorMessage("Erro de conexão. Tente novamente.");
-                setStep("error");
-              }
-            })();
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
+    const countdown = setInterval(() => setPixCountdown((seconds) => Math.max(0, seconds - 1)), 1000);
+    const confirmation = setTimeout(() => void processPayment("pix"), 5000);
 
     return () => {
-      cancelled = true;
-      clearInterval(timer);
+      clearInterval(countdown);
+      clearTimeout(confirmation);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step]);
+  }, [step, processPayment]);
+
+  const callback = payment?.callback;
+  const callbackDebugger = showCallbackDebug && (
+    <section aria-label="Debugger do callback" className="mt-6 rounded-xl border border-gray-200 bg-gray-50 p-4 text-left text-sm text-gray-700">
+      <h3 className="mb-2 font-semibold">Debugger do callback</h3>
+      <p role="status">
+        {callback?.status !== undefined && `HTTP ${callback.status}`}
+        {callback?.error && <span className="block">{callback.error}</span>}
+        {!callback && (checkout?.webhook_url && step === "processing"
+          ? "Aguardando resposta do callback…"
+          : "Nenhum callback configurado.")}
+      </p>
+      {callback && (
+        <>
+          <h4 className="mt-3 font-medium">Payload enviado</h4>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-white p-3 text-xs">
+            {JSON.stringify(callback.payload, null, 2)}
+          </pre>
+          {callback.body !== undefined && (
+            <>
+              <h4 className="mt-3 font-medium">Corpo da resposta</h4>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-white p-3 text-xs">
+                {callback.body || "Resposta sem corpo."}
+              </pre>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
 
   const isCardFormValid = cardNumber.replace(/\s/g, "").length >= 13 && cardExpiry.length >= 4 && cardCvv.length >= 3 && cardName.length >= 3;
 
@@ -199,7 +197,7 @@ export default function CheckoutPage() {
   if (step === "success") {
     return (
       <div className="min-h-screen bg-gradient-to-br from-gray-50 to-gray-100 flex items-center justify-center">
-        <div className="bg-white p-10 rounded-2xl shadow-xl text-center max-w-md border border-gray-100">
+        <div className="bg-white p-10 rounded-2xl shadow-xl text-center w-full max-w-md border border-gray-100">
           <div className="w-20 h-20 bg-green-50 rounded-full flex items-center justify-center mx-auto mb-5">
             <svg className="w-10 h-10 text-green-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
@@ -209,11 +207,15 @@ export default function CheckoutPage() {
           <p className="text-gray-500 mb-4">
             Seu pagamento de <span className="font-semibold text-green-600">R$ {formatCurrency(calculateTotal())}</span> foi aprovado.
           </p>
-          {checkout.redirect_url && (
-            <div className="flex items-center justify-center gap-2 text-sm text-gray-400">
-              <div className="w-4 h-4 border-2 border-green-500 border-t-transparent rounded-full animate-spin" />
-              Redirecionando...
-            </div>
+          {callbackDebugger}
+          {checkout.redirect_url && payment && (
+            <button
+              type="button"
+              onClick={() => redirectToSuccess(payment)}
+              className="mt-4 w-full rounded-xl bg-green-600 px-6 py-3 font-semibold text-white hover:bg-green-700"
+            >
+              Continuar
+            </button>
           )}
         </div>
       </div>
@@ -227,6 +229,7 @@ export default function CheckoutPage() {
           <div className="w-16 h-16 border-4 border-green-500 border-t-transparent rounded-full animate-spin mx-auto mb-6" />
           <h2 className="text-xl font-bold text-gray-800 mb-2">Processando pagamento...</h2>
           <p className="text-gray-500">Aguarde enquanto confirmamos sua transação.</p>
+          {callbackDebugger}
         </div>
       </div>
     );
@@ -455,7 +458,7 @@ export default function CheckoutPage() {
               </div>
 
               <button
-                onClick={handleCreditCardSubmit}
+                onClick={() => void processPayment("credit_card")}
                 disabled={!isCardFormValid}
                 className="w-full mt-6 bg-gradient-to-r from-indigo-600 to-purple-600 text-white py-4 rounded-xl font-semibold hover:from-indigo-700 hover:to-purple-700 transition-all disabled:from-gray-300 disabled:to-gray-400 disabled:cursor-not-allowed shadow-lg shadow-indigo-600/25"
               >
@@ -590,9 +593,19 @@ export default function CheckoutPage() {
               </div>
             </div>
 
+            <label className="mb-4 flex items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                checked={showCallbackDebug}
+                onChange={(event) => setShowCallbackDebug(event.target.checked)}
+                className="h-4 w-4 accent-green-600"
+              />
+              Exibir debugger do callback
+            </label>
+
             {/* Continue button */}
             <button
-              onClick={paymentMethod === "pix" ? handlePixPayment : handleCreditCardPayment}
+              onClick={() => setStep(paymentMethod === "pix" ? "pix_qrcode" : "credit_card_form")}
               className="w-full bg-gradient-to-r from-green-600 to-emerald-600 text-white py-4 rounded-xl font-semibold hover:from-green-700 hover:to-emerald-700 transition-all shadow-lg shadow-green-600/25 text-base"
             >
               Continuar com {paymentMethod === "pix" ? "PIX" : "Cartão de Crédito"}
