@@ -1,6 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCheckoutBySlug, createTransaction } from "@/lib/db";
 
+export interface CallbackDebug {
+  payload: Record<string, unknown>;
+  status?: number;
+  body?: string;
+  error?: string;
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
@@ -57,46 +64,37 @@ export async function POST(
       paid_at: new Date().toISOString(),
     });
 
+    let callback: CallbackDebug | undefined;
     if (checkout.webhook_url) {
+      const payload = {
+        invoice_slug: checkout.slug,
+        amount: total,
+        paid_amount: total,
+        installments: 1,
+        capture_method: payment_method || "pix",
+        transaction_nsu: transactionNsu,
+        order_nsu: checkout.order_nsu,
+        receipt_url: receiptUrl,
+        items: checkout.items,
+      };
+
+      callback = { payload };
       try {
-        console.log("=== WEBHOOK CALLBACK ===");
-        console.log("Webhook URL:", checkout.webhook_url);
-        console.log("Timestamp:", new Date().toISOString());
-        
-        const webhookPayload = {
-          invoice_slug: checkout.slug,
-          amount: total,
-          paid_amount: total,
-          installments: 1,
-          capture_method: payment_method || "pix",
-          transaction_nsu: transactionNsu,
-          order_nsu: checkout.order_nsu,
-          receipt_url: receiptUrl,
-          items: checkout.items,
-        };
-        
-        console.log("Webhook Payload:", JSON.stringify(webhookPayload, null, 2));
-        
-        var response = await fetch(checkout.webhook_url, {
+        const response = await fetch(checkout.webhook_url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(webhookPayload),
+          body: JSON.stringify(payload),
           signal: AbortSignal.timeout(5000),
         });
 
-        console.log("Webhook Response Status:", response.status);
-        console.log("Webhook Response OK:", response.ok);
-        
-        const responseText = await response.text();
-        console.log("Webhook Response Body:", responseText);
-        console.log("========================");
-      } catch (webhookError) {
-        console.error("=== WEBHOOK ERROR ===");
-        console.error("Webhook URL:", checkout.webhook_url);
-        console.error("Error Type:", webhookError instanceof Error ? webhookError.name : typeof webhookError);
-        console.error("Error Message:", webhookError instanceof Error ? webhookError.message : String(webhookError));
-        console.error("Timestamp:", new Date().toISOString());
-        console.error("====================");
+        callback.status = response.status;
+        callback.body = await response.text();
+        console.log("Webhook callback:", response.status, payload, callback.body);
+      } catch (error) {
+        console.error("Webhook callback failed:", error);
+        callback.error = error instanceof Error && error.name === "TimeoutError"
+          ? "O callback excedeu o tempo limite."
+          : "Não foi possível concluir a comunicação com o callback.";
       }
     }
 
@@ -108,6 +106,7 @@ export async function POST(
       slug: checkout.slug,
       capture_method: payment_method || "pix",
       redirect_url: checkout.redirect_url,
+      ...(body.debug_callback === true && { callback: callback ?? null }),
     });
   } catch (error) {
     console.error("Error processing payment:", error);
